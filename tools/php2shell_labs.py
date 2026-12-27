@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
-# -*- coding: utf-8 -*-
 """
 php2shell_labs.py — disposable local laboratories for the PHP builds in the
 profile/offset inventory.
 
 Each lab is an official PHP Apache image with:
-  - display_errors=On, memory_limit=8M, post_max_size=64M (lab/rce/php.ini)
+  - display_errors=On, memory_limit=8M, post_max_size=512M (lab/rce/php.ini)
   - one prefork worker (lab/rce/apache.conf)
   - a minimal webroot (lab/rce/webroot)
   - a per-lab /out mount for the proof file
@@ -22,14 +21,16 @@ refused by the dispatcher.
 """
 
 from __future__ import annotations
-from php2shell_paths import default_repo_dir, prepare_lab_out
 
 import argparse
+import contextlib
 import os
 import subprocess
 import sys
 import time
 import urllib.request
+
+from php2shell_paths import default_repo_dir, prepare_lab_out
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -45,6 +46,17 @@ BUILDS = [
     ("8.3.35", "php:8.3.35-apache", 8104),
     ("8.4.26", "php:8.4.26-apache", 8105),
     ("8.5.11", "php:8.5.11-apache", 8106),
+    # Real-world subversions (mirror the matrix factory builds).
+    ("8.2.28", "php:8.2.28-apache", 8120),
+    ("8.3.20", "php:8.3.20-apache", 8121),
+    ("8.4.2", "php:8.4.2-apache", 8122),
+    ("8.4.5", "php:8.4.5-apache", 8123),
+    ("8.4.10", "php:8.4.10-apache", 8124),
+    ("8.4.20", "php:8.4.20-apache", 8125),
+    ("8.4.25", "php:8.4.25-apache", 8126),
+    ("8.5.0", "php:8.5.0-apache", 8127),
+    ("8.5.5", "php:8.5.5-apache", 8128),
+    ("8.5.10", "php:8.5.10-apache", 8129),
 ]
 
 
@@ -112,10 +124,8 @@ def test():
             results.append((version, "not running", ""))
             continue
         proof = os.path.join(OUT, version, "p1")
-        try:
+        with contextlib.suppress(OSError):
             os.unlink(proof)
-        except OSError:
-            pass
         cmd = [sys.executable, os.path.join(HERE, "php2shell_auto.py"),
                "-u", f"http://127.0.0.1:{port}/index.php",
                "-c", "id>/out/p1", "--repo-dir", REPO,
@@ -125,9 +135,10 @@ def test():
         output = (result.stdout + result.stderr).strip().splitlines()
         print("\n".join(output[-6:]), flush=True)
         if result.returncode == 0 and os.path.isfile(proof):
-            results.append((version, "RCE", open(proof).read().strip()))
+            with open(proof) as handle:
+                results.append((version, "RCE", handle.read().strip()))
         else:
-            results.append((version, "no RCE (exit %d)" % result.returncode, ""))
+            results.append((version, f"no RCE (exit {result.returncode})", ""))
     print("\n=== summary ===")
     for version, status_text, proof in results:
         print(f"  {version:8} {status_text:24} {proof}")
@@ -139,6 +150,12 @@ def main() -> int:
     ap.add_argument("--only", default=None, help="comma-separated versions for 'up'")
     args = ap.parse_args()
     only = set(args.only.split(",")) if args.only else None
+    if only is not None:
+        unknown = sorted(only - {version for version, _image, _port in BUILDS})
+        if unknown:
+            print(f"unknown version(s) in --only: {', '.join(unknown)}", file=sys.stderr)
+            print(f"available: {', '.join(v for v, _i, _p in BUILDS)}", file=sys.stderr)
+            return 2
     if args.command == "up":
         up(only)
     elif args.command == "down":
